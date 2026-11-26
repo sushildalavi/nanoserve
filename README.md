@@ -70,7 +70,9 @@ kind of request from Python.
 | Endpoint | Behaviour |
 | --- | --- |
 | `POST /v1/chat/completions` | `messages`, `max_tokens` (default 256), `stream`. `model` is echoed back. Other fields, including `temperature`, are ignored. |
-| `GET /health` | 200 with the engine configuration once the model has loaded. |
+| `GET /health` | 200 with the engine configuration once the model has loaded; 503 during startup or after failure. |
+| `GET /health/live` | Liveness probe; 200 while the process is starting or draining, 503 after failure. |
+| `GET /health/ready` | Readiness probe; 200 only when the engine accepts requests. |
 | `GET /metrics` | Prometheus text format. |
 
 The server has no authentication. All messages are joined into one user turn before the chat template is
@@ -85,10 +87,13 @@ Options of `nanoserve serve`:
 | `--admission-policy` (`fcfs`, `synchronized`) | `NANOSERVE_ADMISSION_POLICY` | `synchronized` |
 | `--quant-mode` (`none`, `int8`, `int4`, `torchao_int8`) | `NANOSERVE_QUANT_MODE` | `none` |
 | `--prefix-cache-capacity` (`0` disables) | `NANOSERVE_PREFIX_CACHE_CAPACITY` | `16` |
+| `--max-queue-depth` (`0` unlimited) | `NANOSERVE_MAX_QUEUE_DEPTH` | `0` |
+| `--request-timeout-s` (`0` disabled) | `NANOSERVE_REQUEST_TIMEOUT_S` | `0` |
+| `--max-prompt-tokens` (`0` unlimited) | `NANOSERVE_MAX_PROMPT_TOKENS` | `0` |
 | `--host`, `--port` | none | `127.0.0.1`, `8000` |
 
-`nanoserve serve` overwrites those variables with its flag values. To configure the server through the
-environment, start `uvicorn nanoserve.server.api:app` instead, as the container image does.
+Explicit `nanoserve serve` flags override these variables; omitted flags leave existing environment values
+intact. The container starts uvicorn directly and therefore uses the environment as-is.
 
 ## Benchmarks and evaluation
 
@@ -143,8 +148,8 @@ histograms, output token rate and prefix-cache activity. See [ops/README.md](ops
 ## Containers
 
 A CPU-only Dockerfile, a Compose file with Prometheus and Grafana, and Kubernetes manifests are included.
-The container starts and serves `/health` and `/metrics`, but completion requests currently never return on
-CPU. See [deploy/README.md](deploy/README.md).
+The container serves the API on CPU; generation is functional but much slower than on MPS. See
+[deploy/README.md](deploy/README.md).
 
 ## Tests
 
@@ -177,21 +182,12 @@ results/        recorded benchmark and evaluation rows
 
 ## Known issues
 
-- Text returned by the engine loses the spaces between words. Each token is decoded on its own, and the
-  Llama tokenizer drops the leading space when it does that. This affects API responses,
-  `usage.completion_tokens` and the engine's benchmark token counts.
-- On anything other than MPS, completion requests hang: the decode loop calls `torch.mps.synchronize()`
-  unconditionally, the driver thread raises, and `/health` still reports 200.
 - Any other exception in the driver thread has the same effect. Waiting requests receive no error.
-- `max_tokens=1` generates two tokens, and an end-of-sequence token produced by prefill does not stop the
-  sequence.
 - If a streaming client disconnects, generation continues and the finished sequence, including its KV cache,
   is never released.
-- Prompts prefilled as a batch are not stored in the prefix cache, and a cache hit makes the sequences
-  around it decode one at a time.
 - `nanoserve_input_tokens_total` is never incremented, so that dashboard series stays at zero.
   `usage.prompt_tokens` counts the text before the chat template.
-- `nanoserve bench sweep` (and `make bench`) only prints that it is not implemented.
+- A prefix-cache hit is prefetched one sequence at a time, so sequences around it usually decode one at a time.
 - Out of scope: paged KV cache, sampling, `/v1/completions`, authentication, multiple models.
 
 ## License

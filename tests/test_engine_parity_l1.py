@@ -15,7 +15,7 @@ import asyncio
 import pytest
 
 from nanoserve.config import TINYLLAMA_HF
-from nanoserve.engine.engine import NanoServeEngine
+from nanoserve.engine.engine import EngineState, NanoServeEngine
 from nanoserve.engine.service import SubmitRequest
 
 pytestmark = pytest.mark.model
@@ -104,6 +104,7 @@ def test_l1_parity_per_prompt(model_and_tokenizer, prompt: str):
         engine._tokenizer = tok
         engine._model = model
         engine._device = model.device.type
+        engine._state = EngineState.READY
         engine._start_driver()
         out_ids = await _engine_output_ids(engine, prompt)
         await engine.stop()

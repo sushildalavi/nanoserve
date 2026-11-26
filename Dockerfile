@@ -2,7 +2,7 @@
 
 # nanoserve container image: multi-stage, CPU-only torch. MPS is macOS-only,
 # so this image does not use a GPU. it is for packaging checks, not for
-# performance. see deploy/README.md for what currently works on CPU.
+# performance. see deploy/README.md for the CPU limitations.
 
 FROM python:3.11-slim AS builder
 
@@ -76,5 +76,5 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=3 \
                  sys.exit(0 if u.urlopen('http://127.0.0.1:8000/health', timeout=3).status==200 else 1)"
 
 # start uvicorn directly so the NANOSERVE_* variables above (and from compose or
-# the ConfigMap) take effect. `nanoserve serve` overwrites them with its flags.
+# the ConfigMap) take effect.
 CMD ["uvicorn", "nanoserve.server.api:app", "--host", "0.0.0.0", "--port", "8000"]

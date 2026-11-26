@@ -24,7 +24,7 @@ from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import StreamingResponse
 
 from nanoserve.config import tinyllama_nanoserve
-from nanoserve.engine.engine import NanoServeEngine
+from nanoserve.engine.engine import EngineState, NanoServeEngine
 from nanoserve.engine.service import SubmitRequest
 from nanoserve.server import metrics
 from nanoserve.server.schemas import (
@@ -65,6 +65,9 @@ def _engine_from_env() -> NanoServeEngine:
         quant_mode=spec.quant_mode,
         admission_policy=spec.admission_policy,
         prefix_cache_capacity=spec.prefix_cache_capacity,
+        max_queue_depth=int(os.environ.get("NANOSERVE_MAX_QUEUE_DEPTH", "0")),
+        request_timeout_s=float(os.environ.get("NANOSERVE_REQUEST_TIMEOUT_S", "0.0")),
+        max_prompt_tokens=int(os.environ.get("NANOSERVE_MAX_PROMPT_TOKENS", "0")),
     )
 
 
@@ -90,10 +93,19 @@ app = FastAPI(title="nanoserve", lifespan=_lifespan)
 
 @app.get("/health")
 async def health():
-    if ENGINE is None or ENGINE._tokenizer is None:
-        raise HTTPException(status_code=503, detail="engine not ready")
+    """combined liveness + readiness probe. returns 503 if the engine is
+    not READY — use /health/live and /health/ready for split k8s probes.
+    """
+    if ENGINE is None or ENGINE._state == EngineState.FAILED:
+        raise HTTPException(status_code=503, detail="engine failed")
+    if ENGINE._state != EngineState.READY:
+        raise HTTPException(
+            status_code=503,
+            detail=f"engine not ready (state={ENGINE._state.value})",
+        )
     return {
         "status": "ok",
+        "state": ENGINE._state.value,
         "engine": {
             "batching_mode": ENGINE._scheduler.cfg.batching_mode,
             "max_batch_size": ENGINE._scheduler.cfg.max_batch_size,
@@ -102,6 +114,26 @@ async def health():
             "prefix_cache_enabled": ENGINE.prefix_cache is not None,
         },
     }
+
+
+@app.get("/health/live")
+async def health_live():
+    """liveness probe: is the engine process alive and not permanently failed?
+    returns 200 during STARTING/DRAINING — the process is working, just not
+    yet (or no longer) accepting requests.
+    """
+    if ENGINE is None or ENGINE._state == EngineState.FAILED:
+        raise HTTPException(status_code=503, detail="engine failed or uninitialized")
+    return {"live": True, "state": ENGINE._state.value}
+
+
+@app.get("/health/ready")
+async def health_ready():
+    """readiness probe: is the engine ready to accept new requests?"""
+    if ENGINE is None or ENGINE._state != EngineState.READY:
+        state = ENGINE._state.value if ENGINE is not None else "none"
+        raise HTTPException(status_code=503, detail=f"engine not ready (state={state})")
+    return {"ready": True}
 
 
 @app.get("/metrics")
@@ -132,16 +164,23 @@ def _build_prompt(messages) -> str:
 
 @app.post("/v1/chat/completions")
 async def chat_completions(req: ChatCompletionRequest):
-    if ENGINE is None or ENGINE._tokenizer is None:
+    if ENGINE is None or ENGINE._state != EngineState.READY:
         raise HTTPException(status_code=503, detail="engine not ready")
     if not req.messages:
         raise HTTPException(status_code=400, detail="messages must not be empty")
 
     prompt = _build_prompt(req.messages)
     submit_ts = time.time()
-    seq_id = await ENGINE.submit(
-        SubmitRequest(prompt=prompt, max_new_tokens=req.max_tokens)
-    )
+    try:
+        seq_id = await ENGINE.submit(
+            SubmitRequest(prompt=prompt, max_new_tokens=req.max_tokens)
+        )
+    except ValueError as exc:
+        # prompt too long
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        # queue full or engine not ready
+        raise HTTPException(status_code=429, detail=str(exc))
 
     if req.stream:
         return StreamingResponse(

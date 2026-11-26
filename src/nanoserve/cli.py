@@ -1,5 +1,8 @@
 import typer
 
+from nanoserve.bench.runner import run_baseline
+from nanoserve.config import ModelSpec
+
 app = typer.Typer(help="nanoserve cli", no_args_is_help=True)
 baseline_app = typer.Typer(help="run a baseline backend end-to-end")
 bench_app = typer.Typer(help="run benchmark workloads")
@@ -13,11 +16,14 @@ app.add_typer(eval_app, name="eval")
 def serve(
     host: str = "127.0.0.1",
     port: int = 8000,
-    batching_mode: str = "continuous",
-    max_batch_size: int = 4,
-    quant_mode: str = "none",
-    admission_policy: str = "synchronized",
-    prefix_cache_capacity: int = 16,
+    batching_mode: str | None = typer.Option(None, help="serial | continuous"),
+    max_batch_size: int | None = typer.Option(None),
+    quant_mode: str | None = typer.Option(None, help="none | int8 | int4 | torchao_int8"),
+    admission_policy: str | None = typer.Option(None, help="fcfs | synchronized"),
+    prefix_cache_capacity: int | None = typer.Option(None, help="0 disables"),
+    max_queue_depth: int | None = typer.Option(None, help="max waiting requests; 0=unlimited"),
+    request_timeout_s: float | None = typer.Option(None, help="per-request token timeout (s); 0=disabled"),
+    max_prompt_tokens: int | None = typer.Option(None, help="max prompt length in tokens; 0=unlimited"),
 ):
     """start the openai-compatible api server. flags are passed to the
     engine via env vars so the same defaults work whether you set them
@@ -27,17 +33,38 @@ def serve(
 
     import uvicorn
 
-    os.environ["NANOSERVE_BATCHING_MODE"] = batching_mode
-    os.environ["NANOSERVE_MAX_BATCH_SIZE"] = str(max_batch_size)
-    os.environ["NANOSERVE_QUANT_MODE"] = quant_mode
-    os.environ["NANOSERVE_ADMISSION_POLICY"] = admission_policy
-    os.environ["NANOSERVE_PREFIX_CACHE_CAPACITY"] = str(prefix_cache_capacity)
+    settings = {
+        "NANOSERVE_BATCHING_MODE": batching_mode,
+        "NANOSERVE_MAX_BATCH_SIZE": max_batch_size,
+        "NANOSERVE_QUANT_MODE": quant_mode,
+        "NANOSERVE_ADMISSION_POLICY": admission_policy,
+        "NANOSERVE_PREFIX_CACHE_CAPACITY": prefix_cache_capacity,
+        "NANOSERVE_MAX_QUEUE_DEPTH": max_queue_depth,
+        "NANOSERVE_REQUEST_TIMEOUT_S": request_timeout_s,
+        "NANOSERVE_MAX_PROMPT_TOKENS": max_prompt_tokens,
+    }
+    for key, value in settings.items():
+        if value is not None:
+            os.environ[key] = str(value)
+
+    resolved = {
+        key: os.environ.get(key, str(default))
+        for key, default in {
+            "NANOSERVE_BATCHING_MODE": "continuous",
+            "NANOSERVE_MAX_BATCH_SIZE": 4,
+            "NANOSERVE_QUANT_MODE": "none",
+            "NANOSERVE_ADMISSION_POLICY": "synchronized",
+            "NANOSERVE_PREFIX_CACHE_CAPACITY": 16,
+        }.items()
+    }
 
     typer.echo(
         f"starting nanoserve api on {host}:{port} "
-        f"(batching={batching_mode}, max_batch={max_batch_size}, "
-        f"quant={quant_mode}, admit={admission_policy}, "
-        f"prefix_cache={prefix_cache_capacity})"
+        f"(batching={resolved['NANOSERVE_BATCHING_MODE']}, "
+        f"max_batch={resolved['NANOSERVE_MAX_BATCH_SIZE']}, "
+        f"quant={resolved['NANOSERVE_QUANT_MODE']}, "
+        f"admit={resolved['NANOSERVE_ADMISSION_POLICY']}, "
+        f"prefix_cache={resolved['NANOSERVE_PREFIX_CACHE_CAPACITY']})"
     )
     uvicorn.run("nanoserve.server.api:app", host=host, port=port, log_level="info")
 
@@ -136,7 +163,6 @@ def baseline_nanoserve(
     batching_mode=serial|continuous, quant_mode=none|int8|int4|torchao_int8,
     admission_policy=fcfs|synchronized, etc.
     """
-    from nanoserve.bench.runner import run_baseline
     from nanoserve.config import WorkloadSpec, tinyllama_nanoserve
 
     run_baseline(
@@ -159,8 +185,90 @@ def baseline_nanoserve(
 
 
 @bench_app.command("sweep")
-def bench_sweep():
-    typer.echo("sweep not implemented yet")
+def bench_sweep(
+    preset: str = typer.Option("standard", help="smoke | standard | full"),
+    max_new_tokens: int = typer.Option(32, help="tokens to generate per request"),
+):
+    """run a predefined ablation sweep and append rows to ablations.csv.
+
+    smoke   — 1 config, 10 requests. quick sanity check that the stack works.
+    standard — serial + continuous, closed-loop + poisson, 30 requests each.
+    full    — all quant modes, batching policies, and workload types; 50
+              requests each. runs for several minutes per config.
+    """
+    from nanoserve.config import WorkloadSpec, tinyllama_nanoserve
+
+    def _ns(
+        batching: str = "serial",
+        batch_size: int = 1,
+        quant: str = "none",
+        admit: str = "fcfs",
+        cache: int = 0,
+    ) -> "ModelSpec":
+        return tinyllama_nanoserve(
+            batching_mode=batching,
+            max_batch_size=batch_size,
+            quant_mode=quant,
+            admission_policy=admit,
+            prefix_cache_capacity=cache,
+        )
+
+    def _wl(
+        kind: str = "closed-loop",
+        n: int = 30,
+        conc: int = 1,
+        rate: float = 2.0,
+    ) -> WorkloadSpec:
+        return WorkloadSpec(
+            kind=kind,
+            num_requests=n,
+            concurrency=conc,
+            rate=rate,
+            max_new_tokens=max_new_tokens,
+        )
+
+    if preset == "smoke":
+        configs = [
+            (_ns(), _wl(n=10)),
+        ]
+    elif preset == "standard":
+        configs = [
+            (_ns(),                                                      _wl(n=30)),
+            (_ns(batching="continuous", batch_size=4, admit="synchronized"), _wl(n=30, conc=4)),
+            (_ns(),                                                      _wl(kind="poisson", n=30, rate=2.0)),
+            (_ns(batching="continuous", batch_size=4, admit="synchronized"), _wl(kind="poisson", n=30, conc=4, rate=2.0)),
+        ]
+    elif preset == "full":
+        configs = [
+            (_ns(),                                                      _wl(n=50)),
+            (_ns(batching="continuous", batch_size=4, admit="fcfs"),     _wl(n=50, conc=4)),
+            (_ns(batching="continuous", batch_size=4, admit="synchronized"), _wl(n=50, conc=4)),
+            (_ns(quant="int8"),                                          _wl(n=50)),
+            (_ns(quant="int4"),                                          _wl(n=50)),
+            (_ns(cache=16),                                              _wl(n=50)),
+            (_ns(cache=16, batching="continuous", batch_size=4, admit="synchronized"), _wl(n=50, conc=4)),
+            (_ns(),                                                      _wl(kind="poisson", n=50, rate=2.0)),
+            (_ns(batching="continuous", batch_size=4, admit="synchronized"), _wl(kind="poisson", n=50, conc=4, rate=2.0)),
+        ]
+    else:
+        typer.echo(f"unknown preset '{preset}'. choose: smoke, standard, full", err=True)
+        raise typer.Exit(code=1)
+
+    typer.echo(
+        f"[sweep] preset={preset} configs={len(configs)} "
+        f"max_new_tokens={max_new_tokens}"
+    )
+    for i, (model_spec, workload_spec) in enumerate(configs):
+        typer.echo(
+            f"\n[sweep] {i + 1}/{len(configs)}: "
+            f"batching={model_spec.batching_mode} "
+            f"quant={model_spec.quant_mode} "
+            f"cache={model_spec.prefix_cache_capacity} "
+            f"workload={workload_spec.kind}"
+        )
+        run_baseline(model_spec, workload_spec)
+
+    typer.echo(f"\n[sweep] done — {len(configs)} runs written to ablations.csv")
 
 
 @eval_app.command("all")

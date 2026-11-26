@@ -50,20 +50,20 @@ spec:
           # initial delay so the pod isn't killed during weight download
           startupProbe:
             httpGet:
-              path: /health
+              path: /health/live
               port: http
             periodSeconds: 10
             failureThreshold: 60
           livenessProbe:
             httpGet:
-              path: /health
+              path: /health/live
               port: http
             periodSeconds: 15
             timeoutSeconds: 5
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /health
+              path: /health/ready
               port: http
             periodSeconds: 5
             timeoutSeconds: 3

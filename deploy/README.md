@@ -3,9 +3,8 @@
 The engine targets MPS on macOS. Linux containers cannot use it, so the image here runs on CPU and exists
 to check packaging and monitoring wiring.
 
-Current state on CPU: the server loads the model and serves `/health` and `/metrics`, but a completion
-request never returns, because the decode loop calls `torch.mps.synchronize()` unconditionally. The health
-check does not detect this.
+Current state on CPU: the server loads the model and serves completions, `/health`, `/health/live`,
+`/health/ready` and `/metrics`. Generation is functional but much slower than on MPS.
 
 ## Docker Compose
 

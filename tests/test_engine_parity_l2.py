@@ -19,7 +19,7 @@ import asyncio
 import pytest
 
 from nanoserve.config import TINYLLAMA_HF
-from nanoserve.engine.engine import NanoServeEngine
+from nanoserve.engine.engine import EngineState, NanoServeEngine
 from nanoserve.engine.service import SubmitRequest
 
 pytestmark = pytest.mark.model
@@ -65,6 +65,7 @@ async def _run_prompt_isolated(model, tok, prompt: str) -> list[int]:
     engine._tokenizer = tok
     engine._model = model
     engine._device = model.device.type
+    engine._state = EngineState.READY
     engine._start_driver()
     try:
         seq_id = await engine.submit(
@@ -86,6 +87,7 @@ async def _run_both_interleaved(model, tok) -> dict[str, list[int]]:
     engine._tokenizer = tok
     engine._model = model
     engine._device = model.device.type
+    engine._state = EngineState.READY
     engine._start_driver()
     try:
         ids: dict[int, str] = {}

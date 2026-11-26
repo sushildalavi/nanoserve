@@ -73,6 +73,8 @@ class NanoServeBackend(Backend):
             "forward_p95_ms": round(percentile(fwd, 95), 2) if fwd else 0.0,
             "step_overhead_p50_ms": round(percentile(ovh, 50), 2) if ovh else 0.0,
             "step_overhead_p95_ms": round(percentile(ovh, 95), 2) if ovh else 0.0,
+            "model_load_ms": round(self._engine.model_load_ms, 1),
+            "warmup_ms": round(self._engine.warmup_ms, 1),
         }
         if self._engine.prefix_cache is not None:
             pc = self._engine.prefix_cache

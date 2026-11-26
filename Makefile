@@ -17,7 +17,7 @@ help:
 	@echo "  baseline-hf        run hf-mps baseline"
 	@echo "  baseline-llamacpp  run llama.cpp baseline"
 	@echo "  parity             run the greedy-decoding parity tests (needs MPS)"
-	@echo "  bench              call 'bench sweep' (not implemented yet)"
+	@echo "  bench              run the standard benchmark sweep"
 	@echo "  serve              start the openai-compatible api server on :8000"
 	@echo "  observe            start local prometheus + grafana (brew) pointed at :8000/metrics"
 	@echo "  eval               run the quality eval harness (perplexity + hellaswag-mini)"

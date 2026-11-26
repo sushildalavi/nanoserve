@@ -35,6 +35,9 @@ class Sequence:
     # 2B padding bookkeeping: after batched prefill, cache has max_len entries
     # but only real_prompt_len of them are real. left-padding count = physical - real.
     pad_len: int = 0
+    # Text already sent to the consumer. Decode accumulated ids so
+    # context-sensitive whitespace is retained between streamed tokens.
+    emitted_text: str = ""
 
     @property
     def all_ids(self) -> list[int]:

@@ -14,6 +14,7 @@ sync. mixed-length lands in 2B with masks.
 from __future__ import annotations
 
 import asyncio
+import enum
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -22,6 +23,14 @@ from nanoserve.config import ModelSpec
 from nanoserve.engine.scheduler import Scheduler, SchedulerConfig
 from nanoserve.engine.sequence import Sequence, next_seq_id
 from nanoserve.engine.service import EngineService, SubmitRequest, TokenEvent
+
+
+class EngineState(enum.Enum):
+    STARTING = "starting"
+    READY = "ready"
+    DRAINING = "draining"
+    STOPPED = "stopped"
+    FAILED = "failed"
 
 
 class NanoServeEngine(EngineService):
@@ -33,6 +42,10 @@ class NanoServeEngine(EngineService):
         quant_mode: str = "none",
         admission_policy: str = "fcfs",
         prefix_cache_capacity: int = 0,
+        # overload controls — 0 means unlimited / disabled
+        max_queue_depth: int = 0,
+        request_timeout_s: float = 0.0,
+        max_prompt_tokens: int = 0,
     ):
         self.model_spec = model_spec
         # device chosen at start() time so we can fall back to cpu in
@@ -78,58 +91,103 @@ class NanoServeEngine(EngineService):
         # us tell whether the engine is gpu-bound or cpu-bound.
         self.forward_ms: list[float] = []
         self.step_overhead_ms: list[float] = []
+        # lifecycle state and startup timings
+        self._state: EngineState = EngineState.STOPPED
+        self.model_load_ms: float = 0.0
+        self.warmup_ms: float = 0.0
+        # overload controls
+        self._max_queue_depth = max_queue_depth
+        self._request_timeout_s = request_timeout_s
+        self._max_prompt_tokens = max_prompt_tokens
 
     async def start(self) -> None:
         import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        # prefer MPS when on Apple Silicon; fall back to CPU otherwise
-        # (containerized / CI). cpu serving is dog-slow (1-2 tok/s on
-        # TinyLlama) but keeps the serve endpoint functional.
+        self._state = EngineState.STARTING
+        self._loop = asyncio.get_running_loop()
+
         if torch.backends.mps.is_available():
             self._device = "mps"
         else:
             self._device = "cpu"
 
-        self._loop = asyncio.get_running_loop()
-        self._tokenizer = AutoTokenizer.from_pretrained(self.model_spec.path)
-        if self._tokenizer.pad_token_id is None:
-            self._tokenizer.pad_token_id = self._tokenizer.eos_token_id
-        self._model = AutoModelForCausalLM.from_pretrained(
-            self.model_spec.path,
-            dtype=torch.float16,
-            attn_implementation="eager",
-        ).to(self._device)
-        self._model.eval()
-        self._model.generation_config.max_length = None
+        try:
+            # run blocking model load + quantisation off the event loop so
+            # uvicorn can continue handling other connections (health probes
+            # during slow startup, etc.)
+            device = self._device
+            path = self.model_spec.path
+            quant_mode = self.quant_mode
 
-        if self.quant_mode == "int8":
-            from nanoserve.engine.quant import quantize_model_int8_weight_only
-            n, saved = quantize_model_int8_weight_only(self._model)
-            self.num_layers_quantized = n
-            self.weight_bytes_saved = saved
-        elif self.quant_mode == "int4":
-            from nanoserve.engine.quant_int4 import quantize_model_int4_weight_only
-            n, saved = quantize_model_int4_weight_only(self._model)
-            self.num_layers_quantized = n
-            self.weight_bytes_saved = saved
-        elif self.quant_mode == "torchao_int8":
-            # torchao's tensor-subclass int8 weight-only path. on MPS this
-            # still goes through fp16 matmul (no native int8 kernel) but
-            # uses torchao's optimized dequant path, which may be cheaper
-            # than our hand-rolled module's per-call dequant.
-            from torchao.quantization import int8_weight_only, quantize_
-            quantize_(self._model, int8_weight_only())
-            self.num_layers_quantized = -1  # torchao manages this internally
-        elif self.quant_mode != "none":
-            raise ValueError(f"unknown quant_mode: {self.quant_mode}")
-        if self.quant_mode != "none":
-            import gc
-            gc.collect()
-            if torch.backends.mps.is_available():
-                torch.mps.empty_cache()
+            def _load_and_quant():
+                from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        self._start_driver()
+                tokenizer = AutoTokenizer.from_pretrained(path)
+                if tokenizer.pad_token_id is None:
+                    tokenizer.pad_token_id = tokenizer.eos_token_id
+
+                model = AutoModelForCausalLM.from_pretrained(
+                    path,
+                    dtype=torch.float16,
+                    attn_implementation="eager",
+                ).to(device)
+                model.eval()
+                model.generation_config.max_length = None
+
+                n_quant = 0
+                bytes_saved = 0
+                if quant_mode == "int8":
+                    from nanoserve.engine.quant import quantize_model_int8_weight_only
+                    n_quant, bytes_saved = quantize_model_int8_weight_only(model)
+                elif quant_mode == "int4":
+                    from nanoserve.engine.quant_int4 import quantize_model_int4_weight_only
+                    n_quant, bytes_saved = quantize_model_int4_weight_only(model)
+                elif quant_mode == "torchao_int8":
+                    from torchao.quantization import int8_weight_only, quantize_
+                    quantize_(model, int8_weight_only())
+                    n_quant = -1
+                elif quant_mode != "none":
+                    raise ValueError(f"unknown quant_mode: {quant_mode}")
+
+                if quant_mode != "none":
+                    import gc
+                    gc.collect()
+                    if torch.backends.mps.is_available():
+                        torch.mps.empty_cache()
+
+                return tokenizer, model, n_quant, bytes_saved
+
+            t0 = time.time()
+            (
+                self._tokenizer,
+                self._model,
+                self.num_layers_quantized,
+                self.weight_bytes_saved,
+            ) = await asyncio.to_thread(_load_and_quant)
+            self.model_load_ms = (time.time() - t0) * 1000.0
+
+            await asyncio.to_thread(self._run_warmup)
+
+            self._start_driver()
+            self._state = EngineState.READY
+
+        except Exception:
+            self._state = EngineState.FAILED
+            raise
+
+    def _run_warmup(self) -> None:
+        """one dummy forward to trigger Metal/CUDA JIT and warm up caches.
+        keeps the first real request's latency out of production TTFT stats.
+        """
+        import torch
+
+        t0 = time.time()
+        with torch.inference_mode():
+            dummy = torch.zeros((1, 4), dtype=torch.long, device=self._device)
+            _ = self._model(dummy, use_cache=False)
+        if self._device == "mps":
+            torch.mps.synchronize()
+        self.warmup_ms = (time.time() - t0) * 1000.0
 
     def _start_driver(self) -> None:
         self._stop.clear()
@@ -137,16 +195,23 @@ class NanoServeEngine(EngineService):
         self._driver.start()
 
     async def stop(self) -> None:
+        self._state = EngineState.DRAINING
         self._stop.set()
         self._wake.set()
         if self._driver is not None:
+            # give the driver time to finish the current inference step
             self._driver.join(timeout=5.0)
             self._driver = None
         self._model = None
         self._tokenizer = None
+        # unblock any callers waiting on a sequence stream
         for q in list(self._streams.values()):
-            q.put_nowait(None)
+            try:
+                q.put_nowait(None)
+            except Exception:
+                pass
         self._streams.clear()
+        self._state = EngineState.STOPPED
 
     def count_tokens(self, text: str) -> int:
         if self._tokenizer is None or not text:
@@ -161,22 +226,43 @@ class NanoServeEngine(EngineService):
         """submit multiple requests under one scheduler lock. the driver
         therefore sees all of them in `waiting` when it next runs admit,
         which is what lets fixed-shape batched forwards fire on day 4.
+
+        tokenisation is performed in a thread pool so the event loop
+        remains free to deliver SSE chunks to other in-flight requests
+        during slow template expansion.
         """
+        if self._state != EngineState.READY:
+            raise RuntimeError(
+                f"engine not ready (state={self._state.value}); cannot submit"
+            )
         if self._tokenizer is None:
             raise RuntimeError("engine not started")
 
-        seqs: list[Sequence] = []
-        for req in reqs:
+        def _tokenize_one(req: SubmitRequest) -> list[int]:
             if req.prompt_ids is not None:
-                prompt_ids = list(req.prompt_ids)
-            else:
-                messages = [{"role": "user", "content": req.prompt}]
-                templated = self._tokenizer.apply_chat_template(
-                    messages, tokenize=False, add_generation_prompt=True
-                )
-                prompt_ids = self._tokenizer.encode(
-                    templated, add_special_tokens=False
-                )
+                return list(req.prompt_ids)
+            messages = [{"role": "user", "content": req.prompt}]
+            templated = self._tokenizer.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
+            )
+            return self._tokenizer.encode(templated, add_special_tokens=False)
+
+        # run all tokenisations concurrently in the thread pool
+        prompt_ids_list: list[list[int]] = list(
+            await asyncio.gather(*[asyncio.to_thread(_tokenize_one, r) for r in reqs])
+        )
+
+        # prompt-length guard — validate before touching the scheduler
+        if self._max_prompt_tokens > 0:
+            for i, pids in enumerate(prompt_ids_list):
+                if len(pids) > self._max_prompt_tokens:
+                    raise ValueError(
+                        f"request {i}: prompt too long "
+                        f"({len(pids)} tokens > max {self._max_prompt_tokens})"
+                    )
+
+        seqs: list[Sequence] = []
+        for req, prompt_ids in zip(reqs, prompt_ids_list):
             seqs.append(
                 Sequence(
                     id=next_seq_id(),
@@ -191,10 +277,18 @@ class NanoServeEngine(EngineService):
                 )
             )
 
-        for s in seqs:
-            self._streams[s.id] = asyncio.Queue()
         with self._sched_lock:
+            # Check and enqueue under one lock so concurrent submissions cannot
+            # both observe the same free queue slots.
+            if self._max_queue_depth > 0:
+                current_depth = len(self._scheduler.waiting)
+                if current_depth + len(seqs) > self._max_queue_depth:
+                    raise RuntimeError(
+                        f"queue full: {current_depth} waiting + {len(seqs)} new "
+                        f"> max {self._max_queue_depth}"
+                    )
             for s in seqs:
+                self._streams[s.id] = asyncio.Queue()
                 self._scheduler.submit(s)
         self._wake.set()
         return [s.id for s in seqs]
@@ -203,9 +297,16 @@ class NanoServeEngine(EngineService):
         if seq_id not in self._streams:
             raise KeyError(f"unknown seq_id: {seq_id}")
         q = self._streams[seq_id]
+        timeout = self._request_timeout_s if self._request_timeout_s > 0 else None
         try:
             while True:
-                ev = await q.get()
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    raise TimeoutError(
+                        f"request {seq_id} timed out after {timeout:.1f}s "
+                        "waiting for next token"
+                    )
                 if ev is None:
                     break
                 yield ev
@@ -273,16 +374,23 @@ class NanoServeEngine(EngineService):
                 and not any_prefix_hit
             ):
                 self._prefill_batch(admitted, torch)
-                for seq in admitted:
-                    seq.admit_ts = time.time()
-                    with self._sched_lock:
-                        self._scheduler.mark_prefill_done(seq)
             else:
                 for seq in admitted:
-                    seq.admit_ts = time.time()
                     self._prefill(seq, torch)
+
+            for seq in admitted:
+                seq.admit_ts = time.time()
+                with self._sched_lock:
+                    self._scheduler.mark_prefill_done(seq)
+                # Prefill emits the first token. Retire immediately when it
+                # already satisfies max_new_tokens or produces EOS; otherwise
+                # the old unconditional decode step generated one extra token.
+                stop = seq.should_stop()
+                if stop is not None:
+                    seq.finish_ts = time.time()
                     with self._sched_lock:
-                        self._scheduler.mark_prefill_done(seq)
+                        self._scheduler.mark_finished(seq, reason=stop)
+                    self._emit_done(seq, stop)
 
             # step every currently-decoding sequence.
             with self._sched_lock:
@@ -385,6 +493,9 @@ class NanoServeEngine(EngineService):
         """batched prefill with left-padding. each seq ends up with a cache
         of length max_prompt_len; seq.pad_len records how many of those are
         pad tokens so later decode steps can mask them correctly.
+
+        results are stored in the prefix cache (keyed by prompt_ids, with
+        pad_len recorded so reuse correctly masks padding positions).
         """
         from transformers import DynamicCache
 
@@ -420,6 +531,12 @@ class NanoServeEngine(EngineService):
             s.append_token(next_tok)
             s.first_token_ts = now
             self._emit_token(s, next_tok)
+            # populate the prefix cache so subsequent requests with the same
+            # prompt benefit even when they were first served via batched
+            # prefill. pad_len is stored so reuse correctly applies the
+            # attention mask over the padded positions.
+            if self.prefix_cache is not None:
+                self.prefix_cache.store(s.prompt_ids, s.past_kv, pad_len=s.pad_len)
 
     def _can_batch_forward(self, batch: list[Sequence]) -> bool:
         """batched forward is safe only when the scheduler is in continuous
@@ -473,7 +590,8 @@ class NanoServeEngine(EngineService):
                 past_key_values=batched,
                 use_cache=True,
             )
-            torch_mod.mps.synchronize()
+            if self._device == "mps":
+                torch_mod.mps.synchronize()
         self.forward_ms.append((time.time() - fwd_t0) * 1000.0)
 
         new_caches = self._split_cache(out.past_key_values, len(batch), DynamicCache)
@@ -531,7 +649,8 @@ class NanoServeEngine(EngineService):
         fwd_t0 = time.time()
         with torch_mod.inference_mode():
             out = self._model(input_ids=input_ids, **kwargs)
-            torch_mod.mps.synchronize()
+            if self._device == "mps":
+                torch_mod.mps.synchronize()
         self.forward_ms.append((time.time() - fwd_t0) * 1000.0)
         seq.past_kv = out.past_key_values
         next_tok = int(out.logits[0, -1].argmax().item())
@@ -542,7 +661,17 @@ class NanoServeEngine(EngineService):
         q = self._streams.get(seq.id)
         if q is None or self._loop is None:
             return
-        text = self._tokenizer.decode([tok_id], skip_special_tokens=True)
+        full_text = self._tokenizer.decode(
+            seq.output_ids, skip_special_tokens=True
+        )
+        previous = seq.emitted_text
+        if full_text.startswith(previous):
+            text = full_text[len(previous):]
+        else:
+            # A custom tokenizer may normalize prior text. Keep the stream
+            # live with the best available representation in that case.
+            text = self._tokenizer.decode([tok_id], skip_special_tokens=True)
+        seq.emitted_text = full_text
         ev = TokenEvent(seq_id=seq.id, token_text=text, done=False)
         self._loop.call_soon_threadsafe(q.put_nowait, ev)
 

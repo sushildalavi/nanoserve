@@ -31,9 +31,16 @@ class RequestRecord:
         return (self.end_ts - self.first_token_ts) * 1000.0
 
     @property
-    def tpot_ms(self) -> float:
-        n = max(self.output_tokens - 1, 1)
-        return self.decode_ms / n
+    def tpot_ms(self) -> float | None:
+        """time-per-output-token for the decode phase.
+
+        the first generated token is the prefill output and belongs to TTFT.
+        TPOT represents the decode-step interval between subsequent tokens.
+        a one-token completion has no decode interval, so TPOT is undefined.
+        """
+        if self.output_tokens <= 1:
+            return None
+        return self.decode_ms / (self.output_tokens - 1)
 
 
 def percentile(values: list[float], p: float) -> float:
@@ -63,8 +70,10 @@ class AggregateMetrics:
     ttft_p50: float
     ttft_p95: float
     ttft_p99: float
-    tpot_p50: float
-    tpot_p95: float
+    # None when every successful request produced at most one token (no decode
+    # intervals to measure). callers should treat None as "not applicable".
+    tpot_p50: float | None
+    tpot_p95: float | None
     e2e_p50: float
     e2e_p95: float
     e2e_p99: float
@@ -80,7 +89,8 @@ def aggregate(records: list[RequestRecord], wall_s: float) -> AggregateMetrics:
         raise ValueError("no successful records to aggregate")
 
     ttft = [r.ttft_ms for r in ok]
-    tpot = [r.tpot_ms for r in ok]
+    # exclude 1-token completions — they have no decode interval
+    tpot = [r.tpot_ms for r in ok if r.tpot_ms is not None]
     e2e = [r.e2e_ms for r in ok]
     queue = [r.queue_ms for r in ok]
     out_tokens = sum(r.output_tokens for r in ok)
@@ -99,8 +109,8 @@ def aggregate(records: list[RequestRecord], wall_s: float) -> AggregateMetrics:
         ttft_p50=percentile(ttft, 50),
         ttft_p95=percentile(ttft, 95),
         ttft_p99=percentile(ttft, 99),
-        tpot_p50=percentile(tpot, 50),
-        tpot_p95=percentile(tpot, 95),
+        tpot_p50=percentile(tpot, 50) if tpot else None,
+        tpot_p95=percentile(tpot, 95) if tpot else None,
         e2e_p50=percentile(e2e, 50),
         e2e_p95=percentile(e2e, 95),
         e2e_p99=percentile(e2e, 99),

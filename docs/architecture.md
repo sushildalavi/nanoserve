@@ -23,8 +23,10 @@ The scheduler holds no model state, so it is tested without PyTorch weights (`te
    driver sees them together.
 2. The driver thread calls `admit_ready`, then prefills the admitted sequences.
 3. It asks for every sequence in the decoding state and runs one step for all of them.
-4. Each new token is decoded to text and handed to the event loop with `call_soon_threadsafe`.
-5. After a step, sequences that reached their token limit or end-of-sequence token are marked finished.
+4. Each new token is decoded against the accumulated output ids, preserving tokenizer-dependent whitespace,
+   and the text delta is handed to the event loop with `call_soon_threadsafe`.
+5. After prefill and each decode step, sequences that reached their token limit or end-of-sequence token are
+   marked finished.
    The consumer calls `retire` to drop them.
 
 The engine must be started and consumed on the same event loop, because the driver keeps a reference to
@@ -61,15 +63,14 @@ operations copy tensors on every step.
 
 ## Prefix cache
 
-After a single-sequence prefill without a cache hit, the engine stores a deep copy of the KV cache under a
-hash of the prompt tokens. A lookup scans all entries for the longest common prefix, ignores matches
+After prefill without a cache hit, the engine stores a deep copy of the KV cache under a hash of the prompt
+tokens. This applies to both serial and batched prefill. A lookup scans all entries for the longest common prefix, ignores matches
 shorter than 8 tokens, and always leaves at least one prompt token to prefill. A partial match slices the
 cached tensors to the matched length.
 
 Costs and gaps:
 
 - Lookup is linear in the number of entries, and a hit copies the cached tensors.
-- Batched prefill does not write to the cache.
 - If any newly admitted sequence would hit the cache, the engine prefills that group one by one. The
   resulting cache lengths differ, so decoding is usually per sequence too.
 - This is not paged KV. Sharing pages between sequences would need custom attention kernels.
