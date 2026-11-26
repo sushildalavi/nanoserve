@@ -61,9 +61,11 @@ COPY src/ ./src/
 COPY pyproject.toml README.md LICENSE ./
 RUN pip install --no-deps --no-cache-dir -e .
 
-# run as an unprivileged user
+# run as an unprivileged user. the huggingface cache directory has to exist and
+# be owned by that user, otherwise a volume mounted there is created as root and
+# the model download fails.
 RUN useradd --system --uid 10001 --create-home --home-dir /home/serve nanoserve && \
-    mkdir -p /app/.cache && \
+    mkdir -p /app/.cache/huggingface && \
     chown -R nanoserve:nanoserve /app /home/serve
 USER nanoserve
 
@@ -73,5 +75,6 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=3 \
   CMD python -c "import urllib.request as u, sys; \
                  sys.exit(0 if u.urlopen('http://127.0.0.1:8000/health', timeout=3).status==200 else 1)"
 
-ENTRYPOINT ["python", "-m", "nanoserve.cli"]
-CMD ["serve", "--host", "0.0.0.0", "--port", "8000"]
+# start uvicorn directly so the NANOSERVE_* variables above (and from compose or
+# the ConfigMap) take effect. `nanoserve serve` overwrites them with its flags.
+CMD ["uvicorn", "nanoserve.server.api:app", "--host", "0.0.0.0", "--port", "8000"]

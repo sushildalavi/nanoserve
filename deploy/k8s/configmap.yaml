@@ -7,7 +7,7 @@ metadata:
     app.kubernetes.io/name: nanoserve
     app.kubernetes.io/component: api
 data:
-  # engine knobs — mirror the env-var contract the cli / api layer reads.
+  # engine knobs — the env vars read by nanoserve.server.api.
   # changes here roll out via a deployment rollout (annotation-based
   # checksum would make this automatic; we keep it explicit for clarity).
   NANOSERVE_BATCHING_MODE: "continuous"
