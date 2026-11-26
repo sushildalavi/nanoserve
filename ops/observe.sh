@@ -43,12 +43,15 @@ export GF_PATHS_LOGS="$data/grafana/logs"
 export GF_PATHS_PLUGINS="$data/grafana/plugins"
 export GF_SECURITY_ADMIN_USER=admin
 export GF_SECURITY_ADMIN_PASSWORD=admin
+# loopback only: this instance uses the default admin password.
+export GF_SERVER_HTTP_ADDR=127.0.0.1
 export GF_SERVER_HTTP_PORT=3000
 export GF_ANALYTICS_REPORTING_ENABLED=false
 export GF_ANALYTICS_CHECK_FOR_UPDATES=false
 # read by the dashboard provisioning yaml (via grafana env-var expansion)
 # so the dashboards directory path stays tied to where the repo lives.
 export NANOSERVE_DASHBOARDS_PATH="$here/grafana/dashboards"
+export NANOSERVE_PROMETHEUS_URL=http://127.0.0.1:9090
 
 if [[ "$(basename "$grafana_bin")" == "grafana" ]]; then
   "$grafana_bin" server --homepath="$grafana_homepath" >"$data/grafana.log" 2>&1 &

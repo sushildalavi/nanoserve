@@ -5,7 +5,8 @@ datasources:
     type: prometheus
     access: proxy
     uid: nanoserve-prom
-    url: http://127.0.0.1:9090
+    # set by ops/observe.sh and docker-compose.yml
+    url: $NANOSERVE_PROMETHEUS_URL
     isDefault: true
     editable: true
     jsonData:
