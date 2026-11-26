@@ -51,7 +51,7 @@ test-unit:
 	$(VENV)/bin/pytest -m "not model"
 
 models:
-	bash scripts/download_models.sh
+	bash scripts/downloadModels.sh
 
 baseline-hf:
 	$(PYV) -m nanoserve.cli baseline hf

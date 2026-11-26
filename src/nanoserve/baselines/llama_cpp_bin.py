@@ -34,7 +34,7 @@ def _find_llama_server() -> str:
     if local.exists():
         return str(local)
     raise RuntimeError(
-        "llama-server binary not found. build llama.cpp (scripts/download_models.sh) "
+        "llama-server binary not found. build llama.cpp (scripts/downloadModels.sh) "
         "or set LLAMA_SERVER_BIN to the binary path."
     )
 
@@ -62,7 +62,7 @@ class LlamaCppBackend(Backend):
         ) else self.model_spec.path
         if not os.path.exists(model_path):
             raise RuntimeError(
-                f"model file missing: {model_path} (run scripts/download_models.sh)"
+                f"model file missing: {model_path} (run scripts/downloadModels.sh)"
             )
 
         cmd = [

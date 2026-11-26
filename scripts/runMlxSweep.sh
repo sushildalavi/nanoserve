@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# phase 6a mlx sweep: fp16 + int4 on apple's native ml framework.
-# the int4 row is what the sweep is really for — MLX has native Metal
-# int4 matmul, which pytorch-MPS does not. this is the same model at
-# the same quant level through a different runtime, so the delta vs the
-# pytorch int4 row in ablations.csv is the platform tax.
+# serial fp16 and int4 runs on the MLX backend. appends to
+# results/ablations.csv. the backend sends the raw prompt without a chat
+# template, so these rows are not comparable with the pytorch rows (see
+# docs/benchmarks.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
