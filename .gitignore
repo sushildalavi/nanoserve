@@ -136,6 +136,10 @@ celerybeat.pid
 
 # Environments
 .env
+.env.*
+!.env.example
+*.pem
+*.key
 .envrc
 .venv
 env/
@@ -199,7 +203,8 @@ results/runs/
 .DS_Store
 vendor/llama.cpp/
 .claude/
-.venv/
+AGENTS.md
+CLAUDE.md
 
 # PyPI configuration file
 .pypirc
