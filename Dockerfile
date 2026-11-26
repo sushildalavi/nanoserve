@@ -1,10 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
-# nanoserve container image. multi-stage, CPU-only torch (MPS is
-# macOS-native; linux containers can't reach it). the resulting image
-# is primarily a *portability* target — it proves the full stack can
-# be built and served without Apple silicon — not a performance target.
-# Expect ~1–2 tok/s on TinyLlama in this container.
+# nanoserve container image: multi-stage, CPU-only torch. MPS is macOS-only,
+# so this image does not use a GPU. it is for packaging checks, not for
+# performance. see deploy/README.md for what currently works on CPU.
 
 FROM python:3.11-slim AS builder
 
@@ -12,27 +10,26 @@ ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-WORKDIR /build
-
 # install build tooling only in the builder stage
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
       build-essential git && \
     rm -rf /var/lib/apt/lists/*
 
+RUN python -m venv /opt/venv
+
 # install torch (cpu wheels) first so the heavy download is cached
-# independently of project source changes
-RUN pip install --prefix=/install \
+# independently of project source changes. it goes into the same venv as the
+# rest, so the later install sees it and does not pull another torch from PyPI.
+RUN /opt/venv/bin/pip install \
       --index-url https://download.pytorch.org/whl/cpu \
       "torch>=2.6,<2.9"
 
-# project deps that don't need a gpu wheel index
-COPY pyproject.toml ./
-RUN pip install --prefix=/install \
-      "transformers>=4.44" \
-      "tokenizers>=0.19" \
+# runtime deps from pyproject.toml, minus torch (above) and torchao (only
+# needed for the torchao_int8 quant mode)
+RUN /opt/venv/bin/pip install \
+      "transformers>=4.56" \
       "sentencepiece>=0.2" \
-      "accelerate>=0.33" \
       "numpy>=1.26" \
       "pydantic>=2.8" \
       "typer>=0.12" \
@@ -46,7 +43,8 @@ RUN pip install --prefix=/install \
 
 FROM python:3.11-slim AS runtime
 
-ENV PYTHONUNBUFFERED=1 \
+ENV PATH=/opt/venv/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     HF_HOME=/app/.cache/huggingface \
     NANOSERVE_BATCHING_MODE=serial \
@@ -55,15 +53,15 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# copy pre-built site-packages from the builder stage (no compilers in runtime)
-COPY --from=builder /install /usr/local
+# copy the pre-built venv from the builder stage (no compilers in runtime)
+COPY --from=builder /opt/venv /opt/venv
 
 # copy application source last so code-only changes don't bust the dep cache
 COPY src/ ./src/
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE ./
 RUN pip install --no-deps --no-cache-dir -e .
 
-# unprivileged user for prod hygiene
+# run as an unprivileged user
 RUN useradd --system --uid 10001 --create-home --home-dir /home/serve nanoserve && \
     mkdir -p /app/.cache && \
     chown -R nanoserve:nanoserve /app /home/serve
