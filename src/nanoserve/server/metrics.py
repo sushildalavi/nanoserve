@@ -5,10 +5,11 @@ serializes them with a single call. counters and histograms are updated by
 the api layer (request lifecycle); gauges are refreshed on each /metrics
 scrape from the engine's live state.
 
-label discipline: low-cardinality labels only. backend (nanoserve|hf_mps|
-llama_cpp), quant (fp16|int8|torchao_int8), batching (off|on). no per-
-request labels — those would explode the cardinality and break
-prometheus's scrape model.
+label discipline: low-cardinality labels only. the single label in use is
+`status` (ok|error) on the request counter. no per-request labels — those
+would explode the cardinality and break prometheus's scrape model.
+
+nanoserve_input_tokens_total is registered but nothing increments it yet.
 """
 from __future__ import annotations
 

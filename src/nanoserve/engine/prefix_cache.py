@@ -5,10 +5,9 @@ multi-turn chat history, RAG snippet), we can avoid re-running prefill
 across that prefix every time. on a cache hit we deep-copy the cached
 DynamicCache and only prefill the suffix.
 
-scope: exact-token-prefix match, bounded LRU eviction. no fancy radix tree
-yet — this proves the mechanic and gives a measurable TTFT win for
-shared-prefix workloads. true paged KV with cross-seq page sharing is a
-separate phase that needs custom attention kernels (vLLM territory).
+scope: exact-token-prefix match, linear scan over the entries, bounded LRU
+eviction. there is no radix tree and no paged KV: a hit copies (and if
+needed slices) the cached tensors, so nothing is shared between sequences.
 
 correctness: see L5-prefix parity gate. greedy outputs from a cache-hit
 sequence must match the same prompt run from scratch, token-exact.
@@ -31,10 +30,8 @@ def _hash_ids(ids: list[int]) -> str:
 
 @dataclass
 class PrefixCacheEntry:
-    """one cached prefix. holds the snapshot of past_kv after prefilling
-    `prefix_ids`, plus the token id that the model would have emitted next
-    so callers can decide whether to use it as the first generated token
-    (chat templates make this fiddly — see engine integration).
+    """one cached prefix: the snapshot of past_kv after prefilling
+    `prefix_ids`.
     """
     prefix_ids: list[int]
     cached_kv: Any  # DynamicCache snapshot

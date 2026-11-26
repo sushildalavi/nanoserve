@@ -1,6 +1,5 @@
-"""service-core interface used by runners, cli, and (later) fastapi.
-the engine itself implements this; every caller talks through these methods
-so swapping in a real scheduler later is a no-op at the api boundary.
+"""engine interface used by the benchmark runner and the FastAPI app.
+NanoServeEngine implements it.
 """
 from collections.abc import AsyncIterator
 from dataclasses import dataclass

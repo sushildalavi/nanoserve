@@ -11,10 +11,9 @@ ending conditioned on the context, pick the lowest, and check against
 the gold label. this is the standard LM-scoring recipe used by lm-
 evaluation-harness.
 
-TinyLlama at 1.1B parameters is expected to score in the mid-30s on real
-HellaSwag (random chance is 25%). the eval is useful primarily for
-RELATIVE comparison across quant modes — we expect int4 to drop a few
-points below fp16, not to reach the published TinyLlama number.
+only the first N validation items are scored (100 by default; random chance
+is 25%), so the number is useful for RELATIVE comparison across quant modes
+and is not comparable to full-split leaderboard scores.
 """
 from __future__ import annotations
 

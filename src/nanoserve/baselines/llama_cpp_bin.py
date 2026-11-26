@@ -109,6 +109,8 @@ class LlamaCppBackend(Backend):
             self._proc = None
 
     def count_tokens(self, text: str) -> int:
+        # an estimate (about four characters per token), not the model's
+        # tokenizer, so token-derived metrics for this backend are approximate.
         if not text:
             return 0
         return max(1, len(text) // 4)

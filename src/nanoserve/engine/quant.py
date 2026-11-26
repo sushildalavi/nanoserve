@@ -5,11 +5,9 @@ gets a single fp16 scale, chosen so max(|W[i]|) maps to 127. weights are
 stored as int8 (halving storage vs fp16), dequantized to fp16 on the fly
 in the forward pass, then passed to the standard matmul.
 
-caveat: on MPS there is no native int8 matmul kernel, so this saves
-weight storage (2 GB → 1 GB for TinyLlama) but not matmul compute. the
-value is that it enables larger max_batch_size within the same memory
-budget, which is what shifts the regime from compute-bound to memory-
-bound. see the Phase 3 section of the README for the measured effect.
+caveat: this path has no int8 matmul, so it halves weight storage for the
+quantized layers but not matmul compute, and every forward pays the cost of
+dequantizing. see docs/benchmarks.md for the recorded effect on MPS.
 """
 from __future__ import annotations
 

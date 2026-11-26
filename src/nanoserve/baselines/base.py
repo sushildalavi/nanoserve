@@ -1,15 +1,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 
 import psutil
-
-
-@dataclass
-class GenOutput:
-    text: str
-    input_tokens: int
-    output_tokens: int
 
 
 class Backend(ABC):

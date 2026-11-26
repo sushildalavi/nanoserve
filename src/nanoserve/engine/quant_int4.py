@@ -7,11 +7,9 @@ values are packed into one uint8 byte (low nibble = even column, high
 nibble = odd column). storage shrinks 4× vs fp16; dequant-to-fp16 runs
 on every forward.
 
-same caveat as the int8 path: on MPS there is no native int4 matmul, so
-the matmul still runs in fp16. the value of int4 here is memory: weights
-go from 2 GB → 512 MB (hand-rolled) for a 7B model. at TinyLlama scale
-you mainly see this as a bigger effective cache budget for activations.
-see the Phase 5 section of the README for measured effect.
+same caveat as the int8 path: the matmul still runs in fp16. the benefit
+is smaller weight storage (about a quarter of fp16 for the quantized
+layers). see docs/benchmarks.md for the recorded speed and quality cost.
 """
 from __future__ import annotations
 

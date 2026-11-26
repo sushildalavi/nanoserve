@@ -1,8 +1,7 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-MODELS_DIR = REPO_ROOT / "models"
 RESULTS_DIR = REPO_ROOT / "results"
 PROMPTS_DIR = REPO_ROOT / "prompts"
 
@@ -35,13 +34,6 @@ class WorkloadSpec:
     # caching (system prompts, multi-turn chat). 0 = bench against the raw
     # prompt set, no shared prefix.
     shared_prefix_tokens: int = 0
-
-
-@dataclass
-class RunConfig:
-    model: ModelSpec
-    workload: WorkloadSpec
-    tags: dict = field(default_factory=dict)
 
 
 TINYLLAMA_HF = ModelSpec(
