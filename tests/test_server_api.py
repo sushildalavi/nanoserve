@@ -20,6 +20,8 @@ from nanoserve.config import tinyllama_nanoserve
 from nanoserve.engine.engine import NanoServeEngine
 from nanoserve.server import api as api_module
 
+pytestmark = pytest.mark.model
+
 
 def _mps_available() -> bool:
     try:

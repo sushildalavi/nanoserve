@@ -5,9 +5,8 @@ with high token overlap in the first K positions.
 the metric: exact-match on the first N tokens of greedy decode. the
 threshold is deliberately loose because even small per-row rounding
 differences compound over 16 decode steps. a real production eval would
-use perplexity or task accuracy. for a portfolio project the simpler
-overlap test is enough to flag catastrophic breakage without requiring a
-full eval harness.
+use perplexity or task accuracy (see nanoserve.eval). the simpler overlap
+test only flags catastrophic breakage.
 """
 from __future__ import annotations
 
@@ -18,6 +17,8 @@ import pytest
 from nanoserve.config import TINYLLAMA_HF, tinyllama_nanoserve
 from nanoserve.engine.engine import NanoServeEngine
 from nanoserve.engine.service import SubmitRequest
+
+pytestmark = pytest.mark.model
 
 PROMPTS = [
     "What is 2 + 2?",

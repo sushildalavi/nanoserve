@@ -18,6 +18,8 @@ from nanoserve.config import TINYLLAMA_HF
 from nanoserve.engine.engine import NanoServeEngine
 from nanoserve.engine.service import SubmitRequest
 
+pytestmark = pytest.mark.model
+
 PROMPTS = [
     "What is 2 + 2?",
     "List three primary colors.",
@@ -62,7 +64,9 @@ def _hf_reference_output_ids(model, tok, prompt: str) -> list[int]:
     templated = tok.apply_chat_template(
         messages, tokenize=False, add_generation_prompt=True
     )
-    inputs = tok(templated, return_tensors="pt").to("mps")
+    # match the engine's tokenisation: it does not add special tokens on top of
+    # the chat template, so the reference must not prepend an extra BOS.
+    inputs = tok(templated, return_tensors="pt", add_special_tokens=False).to("mps")
     with torch.inference_mode():
         out = model.generate(
             **inputs,
@@ -99,6 +103,7 @@ def test_l1_parity_per_prompt(model_and_tokenizer, prompt: str):
         engine._loop = asyncio.get_running_loop()
         engine._tokenizer = tok
         engine._model = model
+        engine._device = model.device.type
         engine._start_driver()
         out_ids = await _engine_output_ids(engine, prompt)
         await engine.stop()

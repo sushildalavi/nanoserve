@@ -20,6 +20,8 @@ from nanoserve.config import TINYLLAMA_HF
 from nanoserve.engine.engine import NanoServeEngine
 from nanoserve.engine.service import SubmitRequest
 
+pytestmark = pytest.mark.model
+
 
 def _mps_available() -> bool:
     try:
@@ -54,6 +56,7 @@ async def _isolated(model, tok, prompt: str, max_new: int) -> list[int]:
     engine._loop = asyncio.get_running_loop()
     engine._tokenizer = tok
     engine._model = model
+    engine._device = model.device.type
     engine._start_driver()
     try:
         sid = await engine.submit(SubmitRequest(prompt=prompt, max_new_tokens=max_new))
@@ -74,6 +77,7 @@ async def _batched_mixed(model, tok, specs: list[tuple[str, int]]) -> list[list[
     engine._loop = asyncio.get_running_loop()
     engine._tokenizer = tok
     engine._model = model
+    engine._device = model.device.type
     engine._start_driver()
     try:
         ids = await engine.submit_many(

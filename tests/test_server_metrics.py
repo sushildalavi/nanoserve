@@ -102,10 +102,11 @@ def test_refresh_handles_counter_reset_without_going_negative():
     m._prev_misses = 50
     cache = _FakePrefixCache(hits=5, misses=2, size=1)
     eng = _FakeEngine(running_count=0, batched=0, single=0, prefix_cache=cache)
+    hits_before = m.REGISTRY.get_sample_value("nanoserve_prefix_cache_hits_total")
+    misses_before = m.REGISTRY.get_sample_value("nanoserve_prefix_cache_misses_total")
     m.refresh_gauges_from_engine(eng)
-    # we shouldn't have crashed and the prom counters should not have
-    # gone negative (they can't anyway). this just exercises the guard.
-    assert True
+    assert m.REGISTRY.get_sample_value("nanoserve_prefix_cache_hits_total") == hits_before
+    assert m.REGISTRY.get_sample_value("nanoserve_prefix_cache_misses_total") == misses_before
 
 
 @pytest.fixture(autouse=True)

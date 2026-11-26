@@ -16,6 +16,8 @@ from nanoserve.config import TINYLLAMA_HF
 from nanoserve.engine.engine import NanoServeEngine
 from nanoserve.engine.service import SubmitRequest
 
+pytestmark = pytest.mark.model
+
 MAX_NEW = 16
 
 
@@ -85,6 +87,7 @@ async def _isolated_output_ids(model, tok, prompt: str) -> list[int]:
     engine._loop = asyncio.get_running_loop()
     engine._tokenizer = tok
     engine._model = model
+    engine._device = model.device.type
     engine._start_driver()
     try:
         sid = await engine.submit(SubmitRequest(prompt=prompt, max_new_tokens=MAX_NEW))
@@ -105,6 +108,7 @@ async def _batched_outputs(model, tok, prompts: list[str]) -> list[list[int]]:
     engine._loop = asyncio.get_running_loop()
     engine._tokenizer = tok
     engine._model = model
+    engine._device = model.device.type
 
     calls = {"prefill_batch": 0, "decode_batch": 0}
     orig_pb = engine._prefill_batch

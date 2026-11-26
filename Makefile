@@ -1,4 +1,4 @@
-.PHONY: help install dev-install fmt lint test clean models baseline-hf baseline-llamacpp bench parity serve observe eval docker-build docker-up docker-down k8s-render k8s-apply
+.PHONY: help install dev-install fmt lint test test-unit clean models baseline-hf baseline-llamacpp bench parity serve observe eval docker-build docker-up docker-down k8s-render k8s-apply
 
 PY ?= python3.11
 VENV ?= .venv
@@ -11,12 +11,13 @@ help:
 	@echo "  dev-install        runtime + dev deps"
 	@echo "  fmt                ruff format"
 	@echo "  lint               ruff check"
-	@echo "  test               pytest"
+	@echo "  test               pytest (model tests need MPS and the TinyLlama weights)"
+	@echo "  test-unit          pytest without the model tests"
 	@echo "  models             download tinyllama hf + gguf"
 	@echo "  baseline-hf        run hf-mps baseline"
 	@echo "  baseline-llamacpp  run llama.cpp baseline"
-	@echo "  parity             run parity test across backends"
-	@echo "  bench              run full baseline sweep"
+	@echo "  parity             run the greedy-decoding parity tests (needs MPS)"
+	@echo "  bench              call 'bench sweep' (not implemented yet)"
 	@echo "  serve              start the openai-compatible api server on :8000"
 	@echo "  observe            start local prometheus + grafana (brew) pointed at :8000/metrics"
 	@echo "  eval               run the quality eval harness (perplexity + hellaswag-mini)"
@@ -38,13 +39,16 @@ dev-install: $(VENV)
 	$(PIP) install -e ".[dev]"
 
 fmt:
-	$(VENV)/bin/ruff format src tests
+	$(VENV)/bin/ruff format src tests scripts examples
 
 lint:
-	$(VENV)/bin/ruff check src tests
+	$(VENV)/bin/ruff check src tests scripts examples
 
 test:
 	$(VENV)/bin/pytest
+
+test-unit:
+	$(VENV)/bin/pytest -m "not model"
 
 models:
 	bash scripts/download_models.sh
@@ -56,7 +60,7 @@ baseline-llamacpp:
 	$(PYV) -m nanoserve.cli baseline llamacpp
 
 parity:
-	$(PYV) scripts/parity_test.py
+	$(VENV)/bin/pytest tests/test_engine_parity_*.py tests/test_engine_eos_retirement.py
 
 bench:
 	$(PYV) -m nanoserve.cli bench sweep

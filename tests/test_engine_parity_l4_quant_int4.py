@@ -16,6 +16,8 @@ from nanoserve.config import TINYLLAMA_HF, tinyllama_nanoserve
 from nanoserve.engine.engine import NanoServeEngine
 from nanoserve.engine.service import SubmitRequest
 
+pytestmark = pytest.mark.model
+
 PROMPTS = [
     "What is 2 + 2?",
     "List three primary colors.",

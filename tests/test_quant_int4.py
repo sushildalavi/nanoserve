@@ -3,8 +3,8 @@
 covers:
 - round-trip pack/unpack is identity on values in [-8, 7]
 - odd in_features path (padding + strip)
-- Int4LinearWeightOnly forward approximates the fp16 reference within
-  a per-row error budget tied to the scale (not a generous 1e-2).
+- Int4LinearWeightOnly forward stays within a loose absolute error bound
+  of the float32 reference.
 - quantize_model_int4_weight_only replaces every Linear and reports a
   sensible bytes_saved delta.
 """
